@@ -1,0 +1,47 @@
+# Copy outside the source tree and Nix store. Restrict the file to its owner (0600).
+# bestmcp serve --config /etc/bestmcp/config.toml
+# bestmcp wechat-login --config /etc/bestmcp/config.toml (before starting serve)
+# All timeouts are in seconds. Only enable modules after replacing placeholders.
+[http]
+# MCP path /mcp. A reverse proxy should forward the upstream loopback Host.
+host = "127.0.0.1"
+port = 8000
+
+[trading]
+enabled = false
+timeout = 10
+# Only trusted vn.py REP endpoints. Native RPC deserializes Python objects.
+[trading.servers]
+domestic = "tcp://127.0.0.1:2014"
+overseas = "tcp://127.0.0.1:2015"
+
+[tianqin]
+enabled = false
+username = "example"
+password = "replace-me"
+timeout = 20
+max_subscriptions = 96
+idle_seconds = 600
+max_pending = 8
+
+[tdx]
+enabled = false
+url = "https://txmcp.tdx.com.cn:3001/txmcp"
+token = "replace-me" # without Bearer prefix
+timeout = 45
+
+[email]
+enabled = false
+timeout = 15
+max_message_bytes = 10485760
+[email.accounts.broker]
+host = "imap.example.org"
+port = 993
+username = "broker@example.org"
+password = "replace-me"
+
+[wechat]
+enabled = false
+state_dir = "/var/lib/bestmcp/wechat"
+timeout = 15
+poll_timeout = 37
