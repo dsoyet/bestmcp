@@ -14,6 +14,7 @@ from .config import Trading
 READS = frozenset(
     {
         "get_server_status",
+        "get_wallet_balances",
         "get_gateway_snapshot",
         "get_trade_history_status",
         "get_income_history",
@@ -74,7 +75,7 @@ def register(app, config: Trading):
 
     @app.tool()
     async def trading_status(server: str | None = None) -> dict[str, Any]:
-        """List configured servers and report RPC connectivity and gateway status."""
+        """List servers and gateway status. Use gateway keys for snapshots and income."""
 
         async def status(name):
             try:
@@ -87,6 +88,22 @@ def register(app, config: Trading):
         return dict(zip(names, await asyncio.gather(*(status(n) for n in names))))
 
     @app.tool()
+    async def trading_wallet_balances(
+        server: str, gateway: str, quote_asset: str = "USDT"
+    ) -> dict[str, Any]:
+        """Read Binance wallet valuations by logical name or live Spot gateway.
+
+        Check result.ok before using result.total. Never add OMS account balances.
+        """
+        data = await read(server, "get_wallet_balances", gateway, quote_asset)
+        return {
+            "server": server,
+            "gateway": gateway,
+            "source": "Bridge.get_wallet_balances",
+            "result": serialize(data),
+        }
+
+    @app.tool()
     async def trading_snapshot(
         server: str,
         gateway: str,
@@ -95,7 +112,10 @@ def register(app, config: Trading):
         offset: Annotated[int, Field(ge=0)] = 0,
         limit: Limit = 100,
     ) -> dict[str, Any]:
-        """Read one gateway's OMS table. Pages are live snapshots. Check sync and history before inferring absence."""
+        """Read one gateway's OMS table. Accounts show trading equity only.
+
+        Pages are live snapshots. Check sync and history before inferring absence.
+        """
         snap = await read(server, "get_gateway_snapshot", gateway)
         status = snap["status"]
         if table in ("positions", "accounts"):

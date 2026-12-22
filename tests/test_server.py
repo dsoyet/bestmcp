@@ -171,7 +171,7 @@ def test_tdx_sdk_schema_and_boundary(monkeypatch):
     asyncio.run(run())
 
 
-def test_vnpy_local_rep():
+def test_vnpy_local_rep(monkeypatch):
     import zmq.asyncio
 
     async def run():
@@ -181,20 +181,129 @@ def test_vnpy_local_rep():
                 "trading": {
                     "enabled": True,
                     "servers": {"mock": f"tcp://127.0.0.1:{port}"},
-                    "timeout": 2,
+                    "timeout": 1,
                 }
             }
             async with client(cfg) as session:
-                pending = asyncio.create_task(session.call_tool("trading_status", {}))
-                request = await asyncio.wait_for(rep.recv_pyobj(), timeout=3)
-                assert request == ["get_server_status", (), {}]
-                await rep.send_pyobj((True, {"gateways": {"mock": {"state": "READY"}}}))
-                response = await pending
+                from vnpy.rpc import RpcClient
+
+                clients = []
+                init = RpcClient.__init__
+
+                def track(self):
+                    init(self)
+                    clients.append(self)
+
+                monkeypatch.setattr(RpcClient, "__init__", track)
+
+                async def call(tool, args, method, params, reply):
+                    pending = asyncio.create_task(session.call_tool(tool, args))
+                    request = await asyncio.wait_for(rep.recv_pyobj(), timeout=3)
+                    assert request == [method, params, {}]
+                    if reply is not None:
+                        await rep.send_pyobj(reply)
+                    response = await asyncio.wait_for(pending, timeout=3)
+                    rpc_client = clients.pop()
+                    assert rpc_client._socket_req.closed and rpc_client._context.closed
+                    return response
+
+                spot = "BINANCE_SPOT_LIVE"
+                logical = "BINANCE_LIVE"
+                status = {
+                    "state": "READY",
+                    "kind": "binance_spot",
+                    "logical_name": logical,
+                }
+                gateways = {spot: status}
+                response = await call(
+                    "trading_status",
+                    {},
+                    "get_server_status",
+                    (),
+                    (True, {"gateways": gateways}),
+                )
                 assert (
-                    response.structuredContent["mock"]["status"]["gateways"]["mock"][
-                        "state"
-                    ]
-                    == "READY"
+                    response.structuredContent["mock"]["status"]["gateways"] == gateways
                 )
 
-    asyncio.run(run())
+                args = {"server": "mock", "gateway": spot}
+                rows = [
+                    {
+                        "vt_accountid": f"{spot}.LDUSDC",
+                        "accountid": "LDUSDC",
+                        "balance": 100,
+                    }
+                ]
+                snapshot = {
+                    "instance_id": "A",
+                    "sequence": 3,
+                    "status": status,
+                    "account_positions": {
+                        "accounts": {
+                            "state": "live",
+                            "sync_complete": True,
+                            "items": rows,
+                        }
+                    },
+                }
+                response = await call(
+                    "trading_snapshot",
+                    args | {"table": "accounts"},
+                    "get_gateway_snapshot",
+                    (spot,),
+                    (True, snapshot),
+                )
+                assert response.structuredContent["items"] == rows
+
+                tool = "trading_wallet_balances"
+                method = "get_wallet_balances"
+                result = {
+                    "ok": True,
+                    "quote_asset": "USDT",
+                    "wallets": [
+                        {"name": "Earn", "enabled": True, "balance": "100.00"},
+                        {"name": "Spot", "enabled": True, "balance": "0.01"},
+                        {"name": "Futures", "enabled": False, "balance": "0"},
+                    ],
+                    "total": "100.01",
+                    "queried_at": "2026-01-01T00:00:00+00:00",
+                }
+                logical_args = args | {"gateway": logical}
+                response = await call(
+                    tool, logical_args, method, (logical, "USDT"), (True, result)
+                )
+                assert response.structuredContent == {
+                    **logical_args,
+                    "source": "Bridge.get_wallet_balances",
+                    "result": result,
+                }
+
+                failure = dict(
+                    result,
+                    ok=False,
+                    quote_asset="BTC",
+                    wallets=[],
+                    total=None,
+                    error="WALLET_QUERY_FAILED",
+                )
+                response = await call(
+                    tool,
+                    args | {"quote_asset": "BTC"},
+                    method,
+                    (spot, "BTC"),
+                    (True, failure),
+                )
+                assert response.structuredContent["result"] == failure
+
+                # A legacy vn.py server returns a remote KeyError. No reply simulates timeout.
+                for reply in (
+                    (False, "Traceback ... KeyError: 'get_wallet_balances'"),
+                    None,
+                ):
+                    response = await call(tool, args, method, (spot, "USDT"), reply)
+                    assert response.isError and response.structuredContent is None
+                    assert "Trading RPC failed or timed out" in response.content[0].text
+                    assert "Traceback" not in response.content[0].text
+
+    # zmq.asyncio needs add_reader, unavailable on Windows' default Proactor loop.
+    asyncio.run(run(), loop_factory=asyncio.SelectorEventLoop)
